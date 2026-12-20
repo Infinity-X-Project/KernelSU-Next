@@ -15,6 +15,7 @@
 #include <linux/types.h>
 #include <linux/uaccess.h>
 #include <linux/uidgid.h>
+#include <linux/workqueue.h>
 
 #include "policy/app_profile.h"
 #include "policy/allowlist.h"
@@ -29,8 +30,16 @@
 #include "compat/kernel_compat.h"
 #include "selinux/selinux.h"
 
+#ifdef CONFIG_KSU_SUSFS
+extern struct work_struct susfs_extra_works;
+#endif
+
 int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
 {
+#ifdef CONFIG_KSU_SUSFS
+    bool susfs_marked;
+#endif
+
     // we rely on the fact that zygote always call setresuid(3) with same uids
 
     pr_info("handle_setresuid from %d to %d\n", old_uid, new_uid);
@@ -73,13 +82,20 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
     }
 
 #ifdef CONFIG_KSU_SUSFS
-    if (is_zygote(current_cred()) && new_uid >= 10000 &&
-        (ksu_uid_should_umount(new_uid) || is_isolated_process(new_uid)))
+    susfs_marked = is_zygote(current_cred()) && new_uid >= 10000 &&
+        (ksu_uid_should_umount(new_uid) || is_isolated_process(new_uid));
+    if (susfs_marked)
         susfs_set_current_proc_umounted();
 #endif
 
     // Handle kernel umount
     ksu_handle_umount(old_uid, new_uid);
+
+#ifdef CONFIG_KSU_SUSFS
+    /* SUSFS defers its extra works (the sus path loop) until after the umount. */
+    if (susfs_marked)
+        schedule_work(&susfs_extra_works);
+#endif
 
     return 0;
 }
