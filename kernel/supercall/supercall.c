@@ -18,6 +18,7 @@
 #include "util.h"
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_identity.h"
+#include "selinux/selinux.h"
 #include "compat/kernel_compat.h"
 
 #include "sulog/event.h"
@@ -159,7 +160,10 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
 		return 0;
 	}
 
-	// extensions 
+	// extensions, only for root in the ksu domain
+	if (current_uid().val != 0 || !is_ksu_domain())
+		return 0;
+
 	u64 reply = (u64)*arg;
 
 	if (magic2 == CHANGE_MANAGER_UID) {
