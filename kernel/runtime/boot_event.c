@@ -113,5 +113,6 @@ void on_boot_completed(void)
     ksu_boot_completed = true;
     pr_info("on_boot_completed!\n");
     track_throne(true);
+    ksu_observer_rename_fallback();
     ksu_avc_spoof_late_init();
 }

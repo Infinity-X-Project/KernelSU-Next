@@ -255,7 +255,8 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 	pending = ksu_sulog_capture_root_execve_kern(filename->name, NULL, GFP_KERNEL);
 	ret = escape_with_root_profile();
 	ksu_sulog_emit_pending(pending, ret, GFP_KERNEL);
-	if (ret) {
+	/* A root caller keeps its credentials and still needs ksud. */
+	if (ret && ret != -EALREADY) {
 		putname(replacement);
 		return ret;
 	}
