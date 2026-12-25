@@ -185,6 +185,13 @@ static struct watch_dir g_watch = { .path = "/data/system",
 static struct watch_dir g_adb_watch = { .path = "/data/adb",
 					.mask = MASK_ADB };
 
+/* packages.list was renamed; covers for a watch that could not be set up. */
+void ksu_observer_rename_fallback(void)
+{
+	if (!READ_ONCE(g_watch.mark))
+		ksu_defer_track_throne();
+}
+
 int ksu_observer_init(void)
 {
 	int ret = 0;
