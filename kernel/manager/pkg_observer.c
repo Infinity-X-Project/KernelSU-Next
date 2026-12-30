@@ -212,8 +212,16 @@ int ksu_observer_init(void)
 
 void __exit ksu_observer_exit(void)
 {
+        if (IS_ERR_OR_NULL(g))
+		return;
 	unwatch_one_dir(&g_adb_watch);
 	unwatch_one_dir(&g_watch);
+	#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+	/* Native teardown drains delayed mark destruction before module exit. */
+	fsnotify_destroy_group(g);
+        #else
 	fsnotify_put_group(g);
+	#endif
+	g = NULL;
 	pr_info("observer exit done\n");
 }
