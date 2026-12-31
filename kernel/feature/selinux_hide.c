@@ -460,6 +460,10 @@ static int ksu_prepare_fake_status_page(void)
 
 static __nocfi int ksu_status_open(struct inode *inode, struct file *filp)
 {
+    int ret = orig_status_open(inode, filp);
+    if (ret)
+        return ret;
+
     if (likely(ksu_selinux_hide_enabled && current_uid().val >= 10000)) {
         struct page *fp = smp_load_acquire(&ksu_fake_status_page);
         if (fp) {
@@ -467,7 +471,7 @@ static __nocfi int ksu_status_open(struct inode *inode, struct file *filp)
             return 0;
         }
     }
-    return orig_status_open(inode, filp);
+    return 0;
 }
 
 static void ksu_hook_status_open(void)
