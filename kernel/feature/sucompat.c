@@ -22,6 +22,8 @@
 #endif
 #include <linux/ptrace.h>
 #include <linux/fcntl.h>
+#include <linux/slab.h>
+#include <linux/task_work.h>
 
 #include "objsec.h"
 
@@ -36,6 +38,7 @@
 #include "policy/app_profile.h"
 #include "selinux/selinux.h"
 #include "sulog/event.h"
+#include "supercall/supercall.h"
 #include "util.h"
 
 #define SU_PATH "/system/bin/su"
@@ -232,6 +235,47 @@ long ksu_handle_execveat_sucompat_user(const char __user **filename_user, int or
 			true, regs);
 }
 
+struct ksu_su_fd_tw {
+	struct callback_head cb;
+	u64 exec_id;
+};
+
+static void ksu_install_su_fd_tw_func(struct callback_head *cb)
+{
+	struct ksu_su_fd_tw *tw = container_of(cb, struct ksu_su_fd_tw, cb);
+	bool exec_done = current->self_exec_id != tw->exec_id;
+	int fd;
+
+	kfree(tw);
+	/* Never hand the descriptor to the caller of a failed exec. */
+	if (!exec_done || (current->flags & PF_EXITING))
+		return;
+
+	fd = ksu_install_su_fd();
+	if (fd < 0)
+		pr_warn("install su session fd failed: %d\n", fd);
+}
+
+/*
+ * The descriptor is close-on-exec, so it has to be installed after the exec
+ * into ksud. The manual hook runs before the exec; task work runs right after
+ * it, before ksud executes its first instruction.
+ */
+static void ksu_queue_su_fd(void)
+{
+	struct ksu_su_fd_tw *tw = kzalloc(sizeof(*tw), GFP_KERNEL);
+
+	if (!tw)
+		return;
+
+	tw->cb.func = ksu_install_su_fd_tw_func;
+	tw->exec_id = current->self_exec_id;
+	if (task_work_add(current, &tw->cb, TWA_RESUME)) {
+		kfree(tw);
+		pr_warn("install su session fd: task_work_add failed\n");
+	}
+}
+
 int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 				void *argv, void *envp, int *flags)
 {
@@ -263,6 +307,7 @@ int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
 
 	putname(filename);
 	*filename_ptr = replacement;
+	ksu_queue_su_fd();
 	return 0;
 }
 
