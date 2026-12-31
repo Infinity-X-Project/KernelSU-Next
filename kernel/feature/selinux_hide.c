@@ -12,6 +12,12 @@
 #include <linux/sched.h>
 #include <linux/proc_fs.h>
 #include <linux/kthread.h>
+#include <linux/capability.h>
+#include <linux/xattr.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 12, 0)
+#include <linux/lsm_hooks.h>
+#define KSU_HIDE_SETXATTR
+#endif
 
 #include "policy/feature.h"
 #include "ksu.h"
@@ -392,6 +398,84 @@ static void ksu_hook_proc_attr_write(void)
         pr_warn("selinux_hide: proc_attr hook failed: %d\n", ret);
 }
 
+#ifdef KSU_HIDE_SETXATTR
+typedef int (*ksu_inode_setxattr_fn)(struct dentry *, const char *, const void *, size_t, int);
+static ksu_inode_setxattr_fn orig_inode_setxattr __read_mostly;
+static struct security_hook_list *g_setxattr_hook;
+
+/*
+ * Apps may relabel their own netlink sockets, so the error of setxattr() tells
+ * them whether a context exists: EINVAL if it does not, EACCES if it does.
+ * For a hidden context hand SELinux a copy with an unknown user instead. It
+ * then does all its usual checks in the usual order and fails with EINVAL.
+ */
+static __nocfi int ksu_inode_setxattr(struct dentry *dentry, const char *name, const void *value, size_t size,
+                                      int flags)
+{
+    char *context;
+    int ret;
+
+    if (likely(current_uid().val < 10000) || !ksu_selinux_hide_enabled)
+        goto passthrough;
+    if (!value || !size || strcmp(name, XATTR_NAME_SELINUX))
+        goto passthrough;
+
+    context = kmalloc(size + 1, GFP_KERNEL);
+    if (!context)
+        return -ENOMEM;
+    memcpy(context, value, size);
+    context[size] = '\0';
+
+    // SELinux accepts unknown contexts from callers with CAP_MAC_ADMIN
+    if (!ksu_should_hide_context(context) || has_capability_noaudit(current, CAP_MAC_ADMIN)) {
+        kfree(context);
+        goto passthrough;
+    }
+
+    pr_info_ratelimited("selinux_hide: setxattr blocked: %.40s\n", context);
+    context[0] = '?';
+    ret = orig_inode_setxattr(dentry, name, context, size, flags);
+    kfree(context);
+    return ret;
+
+passthrough:
+    return orig_inode_setxattr(dentry, name, value, size, flags);
+}
+
+static void ksu_hook_inode_setxattr(void)
+{
+    void *head = &security_hook_heads.inode_setxattr;
+    void *node;
+    int ret;
+
+    if (orig_inode_setxattr)
+        return;
+
+    /*
+     * The heads are list_heads before 4.17 unless hlists were backported. Both
+     * keep the next pointer first; one ends at the head, the other at NULL.
+     */
+    for (node = *(void **)head; node && node != head; node = *(void **)node) {
+        struct security_hook_list *hook = container_of(node, struct security_hook_list, list);
+
+        if (!hook->lsm || strcmp(hook->lsm, "selinux"))
+            continue;
+
+        g_setxattr_hook = hook;
+        orig_inode_setxattr = hook->hook.inode_setxattr;
+        ret = ksu_patch_fops_slot((void **)&hook->hook.inode_setxattr, ksu_inode_setxattr);
+        if (ret)
+            pr_warn("selinux_hide: setxattr hook failed: %d\n", ret);
+        return;
+    }
+    pr_warn("selinux_hide: no SELinux setxattr hook found\n");
+}
+#else
+static void ksu_hook_inode_setxattr(void)
+{
+}
+#endif
+
 static void ksu_hook_transaction_write(void)
 {
     struct file_operations *fops;
@@ -543,6 +627,7 @@ try_again:
 skip_status:
     ksu_hook_transaction_write();
     ksu_hook_proc_attr_write();
+    ksu_hook_inode_setxattr();
     return 0;
 }
 
@@ -553,6 +638,7 @@ void ksu_selinux_hide_handle_second_stage(void)
     ksu_hook_status_open();
     ksu_hook_transaction_write();
     ksu_hook_proc_attr_write();
+    ksu_hook_inode_setxattr();
 }
 
 void ksu_selinux_hide_handle_post_fs_data(void)
@@ -562,6 +648,7 @@ void ksu_selinux_hide_handle_post_fs_data(void)
     ksu_hook_status_open();
     ksu_hook_transaction_write();
     ksu_hook_proc_attr_write();
+    ksu_hook_inode_setxattr();
 }
 
 void __init ksu_selinux_hide_init(void)
@@ -589,4 +676,8 @@ void __exit ksu_selinux_hide_exit(void)
         ksu_patch_fops_slot((void **)&g_proc_attr_fops->write, orig_proc_pid_attr_write);
         orig_proc_pid_attr_write = NULL;
     }
+#ifdef KSU_HIDE_SETXATTR
+    if (g_setxattr_hook && orig_inode_setxattr)
+        ksu_patch_fops_slot((void **)&g_setxattr_hook->hook.inode_setxattr, orig_inode_setxattr);
+#endif
 }
