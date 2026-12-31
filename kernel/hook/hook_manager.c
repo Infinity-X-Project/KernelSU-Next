@@ -54,13 +54,11 @@ static void handle_process_mark(bool mark)
 void ksu_mark_all_process(void)
 {
 	handle_process_mark(true);
-	pr_info("hook_manager: mark all user process done!\n");
 }
 
 void ksu_unmark_all_process(void)
 {
 	handle_process_mark(false);
-	pr_info("hook_manager: unmark all user process done!\n");
 }
 
 static void ksu_mark_running_process_locked()
@@ -83,12 +81,8 @@ static void ksu_mark_running_process_locked()
 		if (ksu_root_process || is_zygote_process  || is_shell || is_init
 			|| ksu_is_allow_uid(uid)) {
 			ksu_set_task_tracepoint_flag(t);
-			pr_info("hook_manager: mark process: pid:%d, uid: %d, comm:%s\n",
-					t->pid, uid, t->comm);
 		} else {
 			ksu_clear_task_tracepoint_flag(t);
-			pr_info("hook_manager: unmark process: pid:%d, uid: %d, comm:%s\n",
-					t->pid, uid, t->comm);
 		}
 		put_cred(cred);
 	}
@@ -103,8 +97,6 @@ void ksu_mark_running_process()
 	spin_lock_irqsave(&tracepoint_reg_lock, flags);
 	if (tracepoint_reg_count <= 1) {
 		should_mark = true;
-	} else {
-		pr_info("hook_manager: not mark running process since syscall tracepoint is in use\n");
 	}
 	spin_unlock_irqrestore(&tracepoint_reg_lock, flags);
 	
@@ -153,10 +145,8 @@ int ksu_set_task_mark(pid_t pid, bool mark)
 		rcu_read_unlock();
 		if (mark) {
 			ksu_set_task_tracepoint_flag(task);
-			pr_info("hook_manager: marked task pid=%d comm=%s\n", pid, task->comm);
 		} else {
 			ksu_clear_task_tracepoint_flag(task);
-			pr_info("hook_manager: unmarked task pid=%d comm=%s\n", pid, task->comm);
 		}
 		put_task_struct(task);
 		ret = 0;
@@ -292,11 +282,9 @@ int ksu_handle_init_mark_tracker(const char __user **filename_user)
 	}
 
 	if (unlikely(strcmp(path, KSUD_PATH) == 0)) {
-		pr_info("hook_manager: escape to root for init executing ksud: %d\n", current->pid);
 		escape_to_root_for_init();
 	} else if (likely(strstr(path, "/app_process") == NULL && strstr(path, "/adbd") == NULL &&
 			  strstr(path, "/stub_zygote") == NULL)) {
-		pr_info("hook_manager: unmark %d exec %s\n", current->pid, path);
 		ksu_clear_task_tracepoint_flag_if_needed(current);
 	}
 
